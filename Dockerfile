@@ -39,5 +39,7 @@ USER megamek
 
 COPY --from=builder --chown=megamek:megamek /app/megamek/ /app/
 
-ENTRYPOINT ["java", "-jar", "MegaMek.jar"]
+# Java4Shell (CVE-2026-114938): the JIT's fast Base64 decoder can write past its buffer on AVX-512 CPUs,
+# and unit icons from players are Base64. This uses the plain decoder instead, as the MegaMek launchers do.
+ENTRYPOINT ["java", "-XX:-UseBASE64Intrinsics", "-jar", "MegaMek.jar"]
 CMD ["-dedicated", "-port", "2346"]

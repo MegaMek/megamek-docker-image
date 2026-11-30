@@ -76,6 +76,95 @@ as part of an upgrade.
   certificate cannot be issued.
 - **`docker-switch.sh` needs the image with a version tag.** Use the same version your players use.
 
+## What these scripts set up and share
+
+Read this before you run them. You can turn off anything you don't want (see "Opting out" below).
+
+**What anyone on the internet can see**
+
+- **The game port, 2346**, the same as any MegaMek server.
+- **Every saved game, at `https://<your server>/backup/`** (and the list behind it at `/backup-list/`).
+  Anyone can download them, with no login. A save holds the whole game: the units, the map, where
+  everything stands, and any names players typed. **In a double-blind game the save shows the hidden
+  units too.** Tell your players, or turn this off.
+- **A status page, at `https://<your server>/status`** (set up by `docker-new-server.sh` only), once
+  MegaMek runs with `-statusport` (a version that has it, MegaMek/megamek#9832). It shows the MegaMek version, whether a game is in the lobby or
+  running, the round and phase, how many players, bots and observers are on, and whether the server
+  has a password. It never shows player names or addresses. Any visitor can read it, and the
+  megamek.org and megamek.games pages are allowed to read it from a player's browser, to show which
+  servers have a game going. Until MegaMek has the option, the address answers "502" and shows
+  nothing.
+
+**What goes to outside services**
+
+- **Let's Encrypt** gets your server's name, and the email address you give certbot, which it uses
+  for certificate warnings. To give no email, see "Opting out".
+- **The official MegaMek image has Sentry crash reporting turned on.** When MegaMek hits an error, a
+  report goes to the MegaMek team. To turn it off, build your own image with `SENTRY_ENABLED=false`
+  (see the main README).
+- **Downloads:** the image from GitHub (`ghcr.io`) and Ubuntu packages from Ubuntu's servers.
+- **Nothing is sent to megamek.org.** The scripts do not register your server anywhere. The websites
+  only read `/status` from a visitor's own browser, and only if you list your server with them.
+
+**What runs by itself, and what it deletes**
+
+- **Every night at 04:20 UTC**, saves older than 30 days move into `archive/`.
+- **Every night at 04:30 UTC**, saves in `archive/` older than 90 days are **deleted for good.**
+- **Every day at 09:00 UTC**, MegaMek restarts, but only when nobody is connected.
+- **Ubuntu's automatic security updates** keep running. With Docker, live-restore keeps MegaMek
+  running through a Docker update.
+
+**What is added to the server**
+
+- Packages: `docker.io`, `nginx`, `certbot` and `python3-certbot-nginx`.
+- Folders: `/srv/megamek/savegames`, `/srv/megamek/userdata`, `/srv/megamek/logs` and
+  `/srv/megamek/www` (the saves page).
+- Settings: the nginx site `/etc/nginx/sites-available/megamek-backup`, with
+  `/etc/nginx/snippets/megamek-saves.conf`, `/etc/nginx/snippets/megamek-status.conf` and
+  `/etc/nginx/conf.d/megamek-status-cors.conf`, `/etc/docker/daemon.json` (live-restore),
+  `/etc/cron.d/megamek-saves`, `/usr/local/bin/megamek-archive-saves`,
+  `/usr/local/bin/megamek-quiet-restart`, and the systemd timer `megamek-restart.timer`.
+- Firewall (`ufw`, if it is on): ports 22, 80, 443 and 2346 opened.
+- The upgrade scripts add a 2 GB swap file, `/swapfile`.
+
+## Opting out
+
+**When you set up a new Docker server**, put these in front of the command:
+
+- `NO_STATUS=1`: no `/status` page, and port 2347 is not even mapped.
+- `NO_PUBLIC_SAVES=1`: saves stay on the server only, with no public `/backup/` list. Skip
+  `saves-page.sh`.
+
+```bash
+sudo NO_STATUS=1 NO_PUBLIC_SAVES=1 bash docker-new-server.sh game.example.com ghcr.io/megamek/megamek:v0.51.01.15
+```
+
+- **No daily restart, and keep archived saves forever:** don't run `daily-upkeep.sh`.
+- **No email to Let's Encrypt:** get the certificate yourself first, then run the script; it sees the
+  certificate and skips certbot:
+  `sudo certbot --nginx -d game.example.com --register-unsafely-without-email`
+
+**On a server that is already set up:**
+
+- **Stop sharing saves:** in `/etc/nginx/sites-available/megamek-backup`, delete the line
+  `include snippets/megamek-saves.conf;` (or, if `saves-page.sh` never ran, the whole
+  `location /backup/ { ... }` block and the `location = /` block above it). Then
+  `sudo nginx -t && sudo systemctl reload nginx`. The saves stay in `/srv/megamek/savegames`.
+- **Stop the status page:** delete the line `include snippets/megamek-status.conf;` from the same file,
+  then `sudo rm /etc/nginx/conf.d/megamek-status-cors.conf` and
+  `sudo nginx -t && sudo systemctl reload nginx`. Then start the container again without
+  `-p 127.0.0.1:2347:2347` and without `-statusport`. MegaMek never answers on 2347 unless it is
+  started with `-statusport`.
+- **Keep the status page, but not for the MegaMek websites:** delete the `megamek.org` and
+  `megamek.games` lines from `/etc/nginx/conf.d/megamek-status-cors.conf` and reload nginx. Browsers
+  on other sites can then no longer read it; anyone can still open the address directly.
+- **Stop the daily restart:** `sudo systemctl disable --now megamek-restart.timer`
+- **Keep saves longer, or forever:** edit `/etc/cron.d/megamek-saves`. Change `-mtime +90` to another
+  number of days, or delete that line to never delete archived saves. Delete the `megamek-archive-saves`
+  line to stop moving saves into `archive/`.
+- **No Sentry crash reports:** build your own image (see the main README), then start the container
+  from it.
+
 ## Things to know
 
 - **Nothing stops MegaMek while someone is connected.** Every script that stops or restarts MegaMek

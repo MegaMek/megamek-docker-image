@@ -85,8 +85,10 @@ Read this before you run them. You can turn off anything you don't want (see "Op
 - **The game port, 2346**, the same as any MegaMek server.
 - **Every saved game, at `https://<your server>/backup/`** (and the list behind it at `/backup-list/`).
   Anyone can download them, with no login. A save holds the whole game: the units, the map, where
-  everything stands, and any names players typed. **In a double-blind game the save shows the hidden
-  units too.** Tell your players, or turn this off.
+  everything stands, and any names players typed. MegaMek also saves by itself at the start of every
+  round (`autosave.sav.gz`; no game option turns that one off), and those autosaves are public too.
+  **So in a double-blind game, anyone can see the hidden units while it is being played.** Tell your
+  players, or turn this off.
 - **A status page, at `https://<your server>/status`** (set up by `docker-new-server.sh` only), once
   MegaMek runs with `-statusport` (a version that has it, MegaMek/megamek#9832). It shows the MegaMek version, whether a game is in the lobby or
   running, the round and phase, how many players, bots and observers are on, and whether the server

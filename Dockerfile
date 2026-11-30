@@ -34,10 +34,17 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
   useradd --user-group --create-home --system --skel /dev/null --home-dir /app megamek
 
 WORKDIR /app
-EXPOSE 2346
+# 2346 is the game port. 2347 is the optional status page (-statusport, MegaMek/megamek#9832): publish it on
+# the host as 127.0.0.1:2347:2347 only, so just the local web server can reach it.
+EXPOSE 2346 2347
 USER megamek
 
 COPY --from=builder --chown=megamek:megamek /app/megamek/ /app/
+
+# The server writes /save and autosave files here. Making the folder now, as the megamek user, means a volume
+# mounted on it starts out writable. Mount a volume here, or every save is lost when the container is removed.
+RUN mkdir -p /app/savegames
+VOLUME /app/savegames
 
 # Java4Shell (CVE-2026-114938): the JIT's fast Base64 decoder can write past its buffer on AVX-512 CPUs,
 # and unit icons from players are Base64. This uses the plain decoder instead, as the MegaMek launchers do.

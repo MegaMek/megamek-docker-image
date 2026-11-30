@@ -6,18 +6,24 @@
 # Run with:   sudo bash docker-new-server.sh <server name> <image>
 #   for example:  sudo bash docker-new-server.sh game.example.com ghcr.io/megamek/megamek:v0.51.01.15
 #   Memory:       sudo MEMORY=1536m bash docker-new-server.sh ...   (default 768m)
+#   Opt out:      sudo NO_STATUS=1 bash ...        no /status page, and port 2347 is not mapped at all
+#                 sudo NO_PUBLIC_SAVES=1 bash ...  saves stay on the server; no public /backup/ list
+#                                                  (then skip saves-page.sh)
 # Then, as your normal user:   bash saves-page.sh   and   bash daily-upkeep.sh
 #
 # It sets up: Docker, the MegaMek container (pinned version, saves/userdata/logs folders on the server,
 # restart after reboot, Docker updates do not restart it), nginx with HTTPS (certbot asks you a few
-# questions), a /backup/ list of saves, a /status location for the MegaMek websites (it answers 502 until
-# MegaMek runs with -statusport), the firewall, and nightly jobs that archive saves at 30 days.
+# questions), a public /backup/ list of saves (anyone can download them), a /status location the MegaMek
+# websites can read (it answers 502 until MegaMek runs with -statusport; counts only, never names), the
+# firewall, and nightly jobs that archive saves at 30 days and delete them at 90.
 # Safe to run again: it skips what is already done and never replaces a running container.
 set -e
 
 SERVER_NAME=${1:-}
 IMAGE=${2:-}
 MEMORY=${MEMORY:-768m}
+NO_STATUS=${NO_STATUS:-0}
+NO_PUBLIC_SAVES=${NO_PUBLIC_SAVES:-0}
 CONTAINER=megamek
 CONTAINER_UID=999          # the megamek user inside the image
 SAVES=/srv/megamek/savegames
@@ -74,9 +80,11 @@ if docker inspect "$CONTAINER" >/dev/null 2>&1; then
     echo "   a container named $CONTAINER already exists ($(docker inspect -f '{{.Config.Image}}' "$CONTAINER")); left as it is"
 else
     docker pull -q "$IMAGE"
+    STATUS_PORT_MAPPING=(-p 127.0.0.1:2347:2347)
+    if [ "$NO_STATUS" = 1 ]; then STATUS_PORT_MAPPING=(); fi
     docker run -d --name "$CONTAINER" --restart unless-stopped \
         -p 2346:2346 \
-        -p 127.0.0.1:2347:2347 \
+        "${STATUS_PORT_MAPPING[@]}" \
         -e JAVA_TOOL_OPTIONS="-Xms$MEMORY -Xmx$MEMORY" \
         -v "$SAVES:/app/savegames" \
         -v /srv/megamek/userdata:/app/userdata \
@@ -103,6 +111,9 @@ else
 fi
 
 echo "== 5. nginx: the saves list at /backup/ and /status for the MegaMek websites"
+if [ "$NO_PUBLIC_SAVES" = 1 ]; then echo "   NO_PUBLIC_SAVES=1: no public /backup/ list; saves stay in $SAVES on the server"; fi
+if [ "$NO_STATUS" = 1 ]; then echo "   NO_STATUS=1: no /status page"; fi
+if [ "$NO_STATUS" != 1 ]; then
 cat > /etc/nginx/conf.d/megamek-status-cors.conf <<'NGINX'
 # Which websites may read /status: echo back the asking site if it is allowed, send nothing otherwise.
 map $http_origin $megamek_status_cors {
@@ -122,18 +133,13 @@ location = /status {
     add_header Cache-Control "no-store" always;
 }
 NGINX
+fi
 if [ -e "$SITE_FILE" ]; then
     echo "   $SITE_FILE already exists; left as it is (it may hold HTTPS and saves-page settings)"
 else
     HAD_DEFAULT=0
     [ -e /etc/nginx/sites-enabled/default ] && HAD_DEFAULT=1
-    cat > "$SITE_FILE" <<NGINX
-server {
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name $SERVER_NAME;
-
-    location = / {
+    SAVES_BLOCK='    location = / {
         return 302 /backup/;
     }
 
@@ -144,9 +150,19 @@ server {
         autoindex_localtime on;
         default_type application/octet-stream;
     }
+'
+    STATUS_INCLUDE='    include snippets/megamek-status.conf;
+'
+    if [ "$NO_PUBLIC_SAVES" = 1 ]; then SAVES_BLOCK=''; fi
+    if [ "$NO_STATUS" = 1 ]; then STATUS_INCLUDE=''; fi
+    cat > "$SITE_FILE" <<NGINX
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name $SERVER_NAME;
 
-    include snippets/megamek-status.conf;
-
+$SAVES_BLOCK
+$STATUS_INCLUDE
     location / {
         return 404;
     }
@@ -213,4 +229,9 @@ fi
 echo "== Done."
 docker ps --filter "name=$CONTAINER" --format '   {{.Names}}  {{.Image}}  {{.Status}}  {{.Ports}}'
 echo "   Next, as your normal user:  bash saves-page.sh   then   bash daily-upkeep.sh"
-echo "   Saves:  https://$SERVER_NAME/backup/    Game:  $SERVER_NAME port 2346"
+if [ "$NO_PUBLIC_SAVES" = 1 ]; then
+    echo "   Saves stay on the server in $SAVES (not shared; skip saves-page.sh)."
+else
+    echo "   Saves (public: anyone can download them):  https://$SERVER_NAME/backup/"
+fi
+echo "   Game:  $SERVER_NAME port 2346"

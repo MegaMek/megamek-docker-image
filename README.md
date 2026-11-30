@@ -76,7 +76,7 @@ locally. The command below assumes it is created within the folder you're runnin
 Change the `./userdata` portion to be the path where you wish to have it stored.
 
 ```bash
-docker run --rm -d -p 2346:2346 -e JAVA_TOOL_OPTIONS="-Xms768m -Xmx768m" -v ./userdata:/app/userdata megamek:<version>
+docker run --rm -d -p 2346:2346 -e JAVA_TOOL_OPTIONS="-Xms768m -Xmx768m" -v ./userdata:/app/userdata -v megamek-saves:/app/savegames megamek:<version>
 ```
 
 ## Keeping saved games

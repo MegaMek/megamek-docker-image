@@ -5,9 +5,15 @@ servers. They suit a server set up with the
 [installation guide](https://megamek.org/dedicated-servers/install.html): a user named `megamek`, and
 MegaMek run by a systemd service named `megamek.service`.
 
-Each script says what it will do, stops with "Nothing was changed" if something is not as expected,
-and is safe to run again. Copy a script to the server, then run it as shown. Scripts that change the
-system ask for your sudo password.
+Each script says what it will do and stops with "Nothing was changed" if something is not as
+expected. Copy a script to the server, then run it as shown. Scripts that change the system ask for
+your sudo password.
+
+**Safe to run again:** `save-backup.sh`, `saves-page.sh`, `daily-upkeep.sh`, `os-upgrade-3-tidy.sh`
+and `docker-switch.sh`. They skip what is already done, and none of them overwrites the nginx site
+or the HTTPS settings. `save-backup.sh` stops at once on a server already moved to Docker.
+`os-upgrade-1-prepare.sh` and `os-upgrade-2-release.sh` reboot the server each time, so run them only
+as part of an upgrade.
 
 ## What each script does
 
@@ -18,8 +24,8 @@ system ask for your sudo password.
 | `daily-upkeep.sh` | `bash daily-upkeep.sh` | Restarts MegaMek once a day at 09:00 UTC, but only when nobody is connected. If someone is, it checks again every 15 minutes for up to 3 hours, then skips that day. Deletes saves in `archive/` once they are 90 days old. |
 | `os-upgrade-1-prepare.sh` | `sudo bash os-upgrade-1-prepare.sh` | Gets ready for an Ubuntu upgrade: adds a 2 GB swap file, stops MegaMek, installs every update, and reboots. |
 | `os-upgrade-2-release.sh` | `sudo bash os-upgrade-2-release.sh` | Moves up one Ubuntu LTS release (20.04 to 22.04, or 22.04 to 24.04) and reboots. Run it once per step. |
-| `os-upgrade-3-tidy.sh` | `sudo bash os-upgrade-3-tidy.sh` | After the last upgrade: turns DigitalOcean's agent sources back on, installs the last updates, removes Java 11 and 17, and tests certificate renewal. |
-| `docker-switch.sh <image>` | `sudo bash docker-switch.sh ghcr.io/megamek/megamek:v0.51.01.15` | Moves MegaMek from the systemd service to the Docker image. Keeps the saves folder, the `/backup/` page and the daily restart working. |
+| `os-upgrade-3-tidy.sh` | `sudo bash os-upgrade-3-tidy.sh` | After the last upgrade: turns DigitalOcean's agent sources back on, installs the last updates, removes Java 11 and 17 (only if Java 21 is installed or MegaMek runs in Docker), and tests certificate renewal. |
+| `docker-switch.sh <image>` | `sudo bash docker-switch.sh ghcr.io/megamek/megamek:v0.51.01.15` | Moves MegaMek from the systemd service to the Docker image. Keeps the saves folder, the `/backup/` page and the daily restart working. Stops if the service starts MegaMek with more than `-dedicated -port 2346` (a `-password`, say); `PASS_OPTIONS=1` passes those on. If MegaMek does not start in the container within 2 minutes, it turns the old service back on. |
 
 ## Which order
 
@@ -48,8 +54,11 @@ system ask for your sudo password.
 
 ## Things to know
 
-- **Restarts check for players first.** The scripts that stop or restart MegaMek refuse to do it
-  while someone is connected.
+- **Nothing stops MegaMek while someone is connected.** Every script that stops or restarts MegaMek
+  counts players first, in the container when MegaMek runs in Docker, and stops if anyone is on.
+  `SKIP_PLAYER_CHECK=1` overrides that, for when the connections are known to be your own.
+- **Archived saves are never overwritten.** If `archive/` already has a save with the same name, the
+  newer one is kept as `<name>-<date>.sav.gz`.
 - **Pin a version tag.** `latest` and `core` are the newest Core release. `experimental` is the
   newest Experimental release, which can be older than `latest`. A server should run exactly the
   version its players use, so give the version tag, for example `v0.51.01.15`.
@@ -79,15 +88,9 @@ system ask for your sudo password.
   sudo systemctl enable --now megamek.service
   ```
 
-  Then put the two nightly save jobs back in the `megamek` user's crontab (`crontab -e`):
-
-  ```
-  20 4 * * * find /srv/megamek/savegames -maxdepth 1 -type f -name '*.sav.gz' -mtime +30 -exec mv -t /srv/megamek/savegames/archive/ {} +
-  30 4 * * * find /srv/megamek/savegames/archive -type f -name '*.sav.gz' -mtime +90 -delete; find /srv/megamek/savegames/archive -mindepth 1 -type d -empty -delete
-  ```
-
-  Do not run `save-backup.sh` again for this: it rewrites the nginx site and would drop the HTTPS
-  settings certbot added.
+  Then run `bash save-backup.sh <your server's name>` and `bash daily-upkeep.sh` again. They put the
+  two nightly save jobs back in the `megamek` user's crontab and leave the nginx site as it is.
 - **The daily restart:** `sudo systemctl disable --now megamek-restart.timer`
-- **The saves page:** `sudo cp /etc/nginx/sites-available/megamek-backup.before-saves-page /etc/nginx/sites-available/megamek-backup`
-  then `sudo systemctl reload nginx`
+- **The saves page:** each run of `saves-page.sh` keeps a copy of the site as
+  `/etc/nginx/sites-available/megamek-backup.before-saves-page.<date>`. Copy the one you want back over
+  `/etc/nginx/sites-available/megamek-backup`, then `sudo systemctl reload nginx`.

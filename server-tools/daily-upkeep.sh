@@ -3,7 +3,8 @@
 #  - restart MegaMek once a day, but never while someone is connected
 #  - delete saves in archive/ once they are older than DELETE_AFTER_DAYS
 # Run it as the megamek user:   bash daily-upkeep.sh
-# Safe to run again. To change the time or the days, edit the two settings below and run it again.
+# Safe to run again, before or after docker-switch.sh. To change the time or the days, edit the two
+# settings below and run it again. It never restarts MegaMek itself.
 #
 # Every day at RESTART_TIME (UTC) it checks the game port. Nobody connected: restart MegaMek.
 # Someone connected: check again every 15 minutes, for up to 3 hours, then skip that day.
@@ -14,25 +15,37 @@ DELETE_AFTER_DAYS=90   # Saves move to archive/ at 30 days (set by save-backup.s
 SAVES=/srv/megamek/savegames
 SERVICE=megamek.service
 
-if ! systemctl cat "$SERVICE" >/dev/null 2>&1; then
-    echo "STOPPED: there is no $SERVICE on this droplet. Nothing was changed."
+if ! systemctl cat "$SERVICE" >/dev/null 2>&1 && ! sudo docker inspect megamek >/dev/null 2>&1; then
+    echo "STOPPED: there is no $SERVICE and no megamek container on this droplet. Nothing was changed."
     exit 1
 fi
 
-echo "== 1. Install the restart check"
+echo "== 1. Install the restart check (works for the Docker container or the systemd service)"
 sudo tee /usr/local/bin/megamek-quiet-restart >/dev/null <<'SCRIPT'
 #!/bin/bash
 # Restart MegaMek when nobody is connected. Checks every CHECK_SECONDS until WAIT_SECONDS have passed.
+# Works for the Docker container "megamek" or, if there is none, the systemd megamek.service.
+CONTAINER=megamek
 SERVICE=megamek.service
+PORT=${PORT:-2346}
 CHECK_SECONDS=${CHECK_SECONDS:-900}
 WAIT_SECONDS=${WAIT_SECONDS:-10800}
-PORT=$(systemctl show -p ExecStart "$SERVICE" | grep -o -- '-port [0-9]*' | awk '{print $2}' | head -1)
-PORT=${PORT:-2346}
+in_docker() { docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true; }
+count_players() {
+    if in_docker; then
+        # Game connections live in the container's network namespace; the host's ss cannot see them.
+        nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$CONTAINER")" -n \
+            ss -Htn state established "( sport = :$PORT )" | wc -l
+    else
+        ss -Htn state established "( sport = :$PORT )" | wc -l
+    fi
+}
+restart_megamek() { if in_docker; then docker restart "$CONTAINER" >/dev/null; else systemctl restart "$SERVICE"; fi; }
 deadline=$(( $(date +%s) + WAIT_SECONDS ))
 while true; do
-    players=$(ss -Htn state established "( sport = :$PORT )" | wc -l)
+    players=$(count_players)
     if [ "$players" -eq 0 ]; then
-        systemctl restart "$SERVICE"
+        restart_megamek
         logger -t megamek-restart "Restarted MegaMek: nobody was connected on port $PORT"
         exit 0
     fi
@@ -70,9 +83,15 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now megamek-restart.timer
 
 echo "== 3. Each night at 04:30 UTC, delete saves in archive/ older than $DELETE_AFTER_DAYS days"
-CLEAN_LINE="30 4 * * * find $SAVES/archive -type f -name '*.sav.gz' -mtime +$DELETE_AFTER_DAYS -delete; find $SAVES/archive -mindepth 1 -type d -empty -delete"
-( crontab -l 2>/dev/null | grep -v -F "$SAVES/archive -type f" ; echo "$CLEAN_LINE" ) | crontab -
-crontab -l | grep -F "$SAVES/archive -type f"
+CLEAN_COMMAND="find $SAVES/archive -type f -name '*.sav.gz' -mtime +$DELETE_AFTER_DAYS -delete; find $SAVES/archive -mindepth 1 -type d -empty -delete"
+if [ -e /etc/cron.d/megamek-saves ]; then
+    # After docker-switch.sh the save jobs run as root from /etc/cron.d; update the delete line there.
+    sudo sed -i "\#$SAVES/archive -type f#c\\30 4 * * * root $CLEAN_COMMAND" /etc/cron.d/megamek-saves
+    grep -F "$SAVES/archive -type f" /etc/cron.d/megamek-saves
+else
+    ( crontab -l 2>/dev/null | grep -v -F "$SAVES/archive -type f" ; echo "30 4 * * * $CLEAN_COMMAND" ) | crontab -
+    crontab -l | grep -F "$SAVES/archive -type f"
+fi
 
 echo "== Done. Next restart:"
 systemctl list-timers megamek-restart.timer --no-pager | head -2

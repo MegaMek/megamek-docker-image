@@ -5,7 +5,22 @@
 # Run it once per hop, after the droplet is back up from the previous reboot.
 set -e
 
-PLAYERS=$(ss -Htn state established '( sport = :2346 )' | wc -l)
+CONTAINER=megamek
+has_container() { command -v docker >/dev/null && docker inspect "$CONTAINER" >/dev/null 2>&1; }
+container_running() { has_container && [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" = "true" ]; }
+# Players in the container are only visible inside its own network namespace, not to the host's ss.
+count_players() {
+    if container_running; then
+        nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$CONTAINER")" -n ss -Htn state established '( sport = :2346 )' | wc -l
+    else
+        ss -Htn state established '( sport = :2346 )' | wc -l
+    fi
+}
+# MegaMek runs either in the "megamek" container or as the systemd service, never both.
+stop_megamek() { if has_container; then docker stop "$CONTAINER" >/dev/null || true; else systemctl stop megamek.service || true; fi; }
+start_megamek() { if has_container; then docker start "$CONTAINER" >/dev/null; else systemctl start megamek.service; fi; }
+
+PLAYERS=$(count_players)
 if [ "$PLAYERS" -gt 0 ] && [ "${SKIP_PLAYER_CHECK:-0}" != "1" ]; then
     echo "STOPPED: $PLAYERS connection(s) on port 2346. Nothing was changed."
     exit 1
@@ -31,21 +46,23 @@ if grep -q 'mirrors.digitalocean.com' /etc/apt/sources.list; then
     apt-get update -q >/dev/null
 fi
 
-systemctl stop megamek.service || true
+stop_megamek
 
 echo "== Upgrading to the next LTS release. This takes 20 to 40 minutes."
 # The upgrader opens a spare SSH port (1022) in case the main one fails mid-upgrade.
 if ! do-release-upgrade -f DistUpgradeViewNonInteractive; then
     echo "The upgrade did not finish. Starting MegaMek again on $(lsb_release -ds)."
-    systemctl start megamek.service
+    start_megamek
     exit 1
 fi
 if [ "$(lsb_release -ds)" = "$BEFORE" ]; then
     echo "The upgrader ended without changing release. Starting MegaMek again; check /var/log/dist-upgrade/main.log."
-    systemctl start megamek.service
+    start_megamek
     exit 1
 fi
 
 echo "== Ubuntu after the upgrade: $(lsb_release -ds)"
+# A stopped container stays stopped after a reboot; start it so its restart policy brings it back.
+if has_container; then docker start "$CONTAINER" >/dev/null || true; fi
 echo "== Rebooting now. The connection will close; that is expected."
 systemctl reboot

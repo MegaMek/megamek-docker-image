@@ -103,6 +103,10 @@ sudo tee "$PAGE_DIR/saves.html" >/dev/null <<'HTML'
 
       // Breadcrumb: backup / archive / MegaMek-0.51.00
       var pathBox = document.getElementById('saves-path');
+      // A malformed address (say /backup/%E0/) must not blank the page; show it as typed instead.
+      function safeDecode(text) {
+        try { return decodeURIComponent(text); } catch (error) { return text; }
+      }
       var parts = subPath.split('/').filter(function (part) { return part.length > 0; });
       var crumbLink = document.createElement('a');
       crumbLink.href = prefix + '/';
@@ -110,11 +114,11 @@ sudo tee "$PAGE_DIR/saves.html" >/dev/null <<'HTML'
       pathBox.appendChild(crumbLink);
       var built = prefix + '/';
       parts.forEach(function (part) {
-        built += encodeURIComponent(decodeURIComponent(part)) + '/';
+        built += encodeURIComponent(safeDecode(part)) + '/';
         pathBox.appendChild(document.createTextNode(' / '));
         var link = document.createElement('a');
         link.href = built;
-        link.textContent = decodeURIComponent(part);
+        link.textContent = safeDecode(part);
         pathBox.appendChild(link);
       });
 
@@ -185,8 +189,9 @@ location /backup-list/ {
 NGINX
 
 echo "== 3. Point the site at the new rules (HTTPS settings are left alone)"
-BACKUP_COPY="$SITE_FILE.before-saves-page"
-sudo cp -n "$SITE_FILE" "$BACKUP_COPY"
+# A fresh copy each run, so a failed run puts back exactly what was there before it.
+BACKUP_COPY="$SITE_FILE.before-saves-page.$(date +%Y%m%d-%H%M%S)"
+sudo cp "$SITE_FILE" "$BACKUP_COPY"
 sudo python3 - "$SITE_FILE" <<'PY'
 import re, sys
 path = sys.argv[1]
